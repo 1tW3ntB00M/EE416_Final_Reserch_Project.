@@ -1,1 +1,3 @@
 /target
+# Runtime database and other generated data
+/data/
