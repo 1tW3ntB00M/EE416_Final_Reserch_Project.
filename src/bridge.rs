@@ -115,8 +115,8 @@ struct Downlink {
   data: String, // base64 command bytes (plaintext, ChirpStack encrypts)
 }
 
-// FPort for GSP 2-byte commands (Sleep/Arm/Disarm/SetWindow). Provisional —
-// confirm with firmware before field use.
+// FPort for GSP downlink commands (2-byte Sleep/Arm/Disarm/SetWindow and the
+// 4-byte SetWeather frame). Provisional — confirm with firmware before field use.
 pub const DOWNLINK_FPORT: u8 = 10;
 
 pub fn downlink_topic(template: &str, dev_eui: &str) -> String {

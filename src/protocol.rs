@@ -103,7 +103,8 @@ pub fn decode_status(bytes: &[u8], sensor_id: u16, t_rx: i64) -> anyhow::Result<
 }
 
 // --- Downlink (server → sensor, IF-002) ---
-// Command set the server can issue. Encoding is 2 bytes: [0] opcode, [1] arg.
+// Command set the server can issue. Most commands are 2 bytes: [opcode, arg].
+// `SetWeather` is 4 bytes so it can carry a temperature and humidity value.
 // Opcodes are provisional — confirm with firmware before field use.
 #[derive(Debug, Clone, Copy)]
 pub enum SensorCommandKind {
@@ -111,6 +112,10 @@ pub enum SensorCommandKind {
     Arm,          // opcode 0x02: enter ARMED scan; arg = sensitivity profile id
     Disarm,       // opcode 0x03: enter IDLE; arg reserved (0)
     SetWindow,    // opcode 0x04: acoustic window secs (1-30); arg = secs
+    SetWeather {  // opcode 0x05: local weather for speed-of-sound correction
+        temperature_c: f32,        // -50.0 ..= 60.0 C, encoded as i16 hundredths
+        relative_humidity_pct: u8, // 0 ..= 100 %
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -129,28 +134,56 @@ pub struct ReceiveCommand {
 
 impl SendCommand {
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
-        let op = match self.cmd {
-            SensorCommandKind::Sleep => 0x01,
-            SensorCommandKind::Arm => 0x02,
-            SensorCommandKind::Disarm => 0x03,
+        match self.cmd {
+            SensorCommandKind::Sleep => Ok(vec![0x01, self.arg]),
+            SensorCommandKind::Arm => Ok(vec![0x02, self.arg]),
+            SensorCommandKind::Disarm => Ok(vec![0x03, self.arg]),
             SensorCommandKind::SetWindow => {
                 if !(1..=30).contains(&self.arg) {
                     anyhow::bail!("window must be 1-30s, got {}", self.arg);
                 }
-                0x04
+                Ok(vec![0x04, self.arg])
             }
-        };
-        Ok(vec![op, self.arg])
+            SensorCommandKind::SetWeather { temperature_c, relative_humidity_pct } => {
+                if !temperature_c.is_finite() || !(-50.0..=60.0).contains(&temperature_c) {
+                    anyhow::bail!("temperature must be -50..=60 C, got {}", temperature_c);
+                }
+                if relative_humidity_pct > 100 {
+                    anyhow::bail!("humidity must be 0-100 %, got {}", relative_humidity_pct);
+                }
+                // [opcode, temp_lo, temp_hi, humidity_pct]; temp is i16 hundredths C.
+                let t = (temperature_c * 100.0).round() as i16;
+                let [lo, hi] = t.to_le_bytes();
+                Ok(vec![0x05, lo, hi, relative_humidity_pct])
+            }
+        }
     }
 }
 
 impl ReceiveCommand {
-    /// inverse of `SendCommand::encode()`: parse the 2-byte downlink
-    /// `[opcode, arg]`. `sensor_id` is NOT on the wire, so the caller supplies
-    /// it from the DevEUI registry (same split as decode_lora/decode_status).
+    /// inverse of `SendCommand::encode()`. Handles the 2-byte `[opcode, arg]`
+    /// commands and the 4-byte `[0x05, temp_lo, temp_hi, humidity]` weather
+    /// command. `sensor_id` is NOT on the wire, so the caller supplies it from
+    /// the DevEUI registry (same split as decode_lora/decode_status).
     pub fn decode(bytes: &[u8], sensor_id: u16) -> anyhow::Result<Self> {
+        // SetWeather is the one variable-length command (4 bytes).
+        if bytes.len() == 4 && bytes[0] == 0x05 {
+            let temperature_c = i16::from_le_bytes([bytes[1], bytes[2]]) as f32 / 100.0;
+            let relative_humidity_pct = bytes[3];
+            if !(-50.0..=60.0).contains(&temperature_c) {
+                anyhow::bail!("temperature must be -50..=60 C, got {}", temperature_c);
+            }
+            if relative_humidity_pct > 100 {
+                anyhow::bail!("humidity must be 0-100 %, got {}", relative_humidity_pct);
+            }
+            return Ok(ReceiveCommand {
+                sensor_id,
+                cmd: SensorCommandKind::SetWeather { temperature_c, relative_humidity_pct },
+                arg: 0,
+            });
+        }
         if bytes.len() != 2 {
-            anyhow::bail!("command packet must be 2 bytes, got {}", bytes.len());
+            anyhow::bail!("command packet must be 2 bytes (4 for SetWeather), got {}", bytes.len());
         }
         let (op, arg) = (bytes[0], bytes[1]);
         let cmd = match op {
@@ -353,5 +386,63 @@ mod tests {
         assert!(ReceiveCommand::decode(&[0xFF, 0], 1).is_err()); // unknown opcode
         assert!(ReceiveCommand::decode(&[0x01], 1).is_err());    // wrong length
         assert!(ReceiveCommand::decode(&[0x04, 31], 1).is_err()); // window out of range
+    }
+
+    #[test]
+    fn command_weather_roundtrip() {
+        let sent = SendCommand {
+            sensor_id: 3,
+            cmd: SensorCommandKind::SetWeather { temperature_c: 21.5, relative_humidity_pct: 65 },
+            arg: 0,
+        };
+        let bytes = sent.encode().unwrap();
+        // 21.50 C => 2150 = 0x0866, little-endian.
+        assert_eq!(bytes, vec![0x05, 0x66, 0x08, 65]);
+
+        let recv = ReceiveCommand::decode(&bytes, 3).unwrap();
+        assert_eq!(recv.sensor_id, 3);
+        match recv.cmd {
+            SensorCommandKind::SetWeather { temperature_c, relative_humidity_pct } => {
+                assert!((temperature_c - 21.5).abs() < 0.005);
+                assert_eq!(relative_humidity_pct, 65);
+            }
+            _ => panic!("expected SetWeather"),
+        }
+
+        // Negative temperatures use the two's-complement i16 encoding.
+        let cold = SendCommand {
+            sensor_id: 3,
+            cmd: SensorCommandKind::SetWeather { temperature_c: -12.34, relative_humidity_pct: 90 },
+            arg: 0,
+        };
+        let recv = ReceiveCommand::decode(&cold.encode().unwrap(), 3).unwrap();
+        match recv.cmd {
+            SensorCommandKind::SetWeather { temperature_c, relative_humidity_pct } => {
+                assert!((temperature_c + 12.34).abs() < 0.005);
+                assert_eq!(relative_humidity_pct, 90);
+            }
+            _ => panic!("expected SetWeather"),
+        }
+    }
+
+    #[test]
+    fn command_weather_bounds() {
+        let hot = SendCommand {
+            sensor_id: 1,
+            cmd: SensorCommandKind::SetWeather { temperature_c: 61.0, relative_humidity_pct: 50 },
+            arg: 0,
+        };
+        assert!(hot.encode().is_err());
+
+        let wet = SendCommand {
+            sensor_id: 1,
+            cmd: SensorCommandKind::SetWeather { temperature_c: 20.0, relative_humidity_pct: 101 },
+            arg: 0,
+        };
+        assert!(wet.encode().is_err());
+
+        // Decoder rejects out-of-range values too.
+        assert!(ReceiveCommand::decode(&[0x05, 0x66, 0x08, 101], 1).is_err());
+        assert!(ReceiveCommand::decode(&[0x05, 0x00, 0x00], 1).is_err()); // short weather frame
     }
 }

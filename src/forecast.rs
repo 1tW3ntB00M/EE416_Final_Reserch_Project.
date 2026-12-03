@@ -57,17 +57,27 @@ pub fn max_cape(capes: &[f64], horizon: usize) -> f64 {
   capes.iter().take(horizon).copied().fold(0.0_f64, f64::max)
 }
 
-// Minimal open-meteo hourly shape we need.
+// Minimal open-meteo shape we need: hourly CAPE + current surface weather.
 #[derive(Debug, Deserialize)]
 struct OpenMeteoResp {
   #[serde(default)]
   hourly: Option<Hourly>,
+  #[serde(default)]
+  current: Option<Current>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Hourly {
   #[serde(default)]
   cape: Vec<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Current {
+  #[serde(default)]
+  temperature_2m: Option<f64>,
+  #[serde(default)]
+  relative_humidity_2m: Option<f64>,
 }
 
 pub fn parse_cape_max(body: &str, horizon: usize) -> anyhow::Result<f64> {
@@ -79,16 +89,38 @@ pub fn parse_cape_max(body: &str, horizon: usize) -> anyhow::Result<f64> {
   Ok(max_cape(&capes, horizon))
 }
 
+/// Parse the `current` block into (temperature C, relative humidity %) for the
+/// downlink weather command. Rounds/validates to what the 4-byte frame can hold.
+pub fn parse_current_weather(body: &str) -> anyhow::Result<(f32, u8)> {
+  let resp: OpenMeteoResp = serde_json::from_str(body)?;
+  let cur = resp.current.ok_or_else(|| anyhow::anyhow!("no current weather in forecast response"))?;
+  let temperature_c = cur.temperature_2m.ok_or_else(|| anyhow::anyhow!("no current temperature_2m"))?;
+  let relative_humidity_pct = cur.relative_humidity_2m.ok_or_else(|| anyhow::anyhow!("no current relative_humidity_2m"))?;
+  if !(-50.0..=60.0).contains(&temperature_c) {
+    anyhow::bail!("current temperature out of range: {}", temperature_c);
+  }
+  let relative_humidity_pct = relative_humidity_pct.round().clamp(0.0, 100.0) as u8;
+  Ok((temperature_c as f32, relative_humidity_pct))
+}
+
 pub fn forecast_url(lat: f64, lon: f64) -> String {
   format!(
-    "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=cape&forecast_days=2&timezone=UTC",
+    "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=cape&current=temperature_2m,relative_humidity_2m&forecast_days=2&timezone=UTC",
     lat, lon
   )
 }
 
-async fn fetch_cape_max(client: &reqwest::Client, lat: f64, lon: f64, horizon: usize) -> anyhow::Result<f64> {
+async fn fetch_forecast(
+  client: &reqwest::Client,
+  lat: f64,
+  lon: f64,
+  horizon: usize,
+) -> anyhow::Result<(f64, Option<(f32, u8)>)> {
   let body = client.get(forecast_url(lat, lon)).send().await?.error_for_status()?.text().await?;
-  parse_cape_max(&body, horizon)
+  let cape_max = parse_cape_max(&body, horizon)?;
+  // Weather is best-effort: a missing current block must not stop arming.
+  let weather = parse_current_weather(&body).ok();
+  Ok((cape_max, weather))
 }
 
 /// Polling task. Holds last commanded ARM state per sensor (seeded from
@@ -106,6 +138,8 @@ pub async fn run_forecast(h_ingest: ActorHandle<IngestMsg>, lora: LoraConfig, cf
 
   // sensor_id -> last commanded armed state
   let mut last: HashMap<u16, bool> = HashMap::new();
+  // sensor_id -> last weather pushed to the device (avoids downlink spam)
+  let mut last_weather: HashMap<u16, (f32, u8)> = HashMap::new();
   for (id_str, scfg) in &lora.sensors {
     if let Ok(id) = id_str.parse::<u16>() {
       last.insert(id, scfg.armed);
@@ -121,8 +155,33 @@ pub async fn run_forecast(h_ingest: ActorHandle<IngestMsg>, lora: LoraConfig, cf
         Ok(id) => id,
         Err(_) => continue,
       };
-      match fetch_cape_max(&client, scfg.lat, scfg.lon, cfg.horizon_hours).await {
-        Ok(cape_max) => {
+      match fetch_forecast(&client, scfg.lat, scfg.lon, cfg.horizon_hours).await {
+        Ok((cape_max, weather)) => {
+          // Push local surface weather to the device so it can correct its own
+          // speed-of-sound (temperature/humidity) calculation. Only re-send when
+          // it changed meaningfully: >=0.5 C or >=2 % RH.
+          if let Some((temperature_c, relative_humidity_pct)) = weather {
+            let changed = last_weather.get(&sensor_id).map_or(true, |(pt, prh)| {
+              (temperature_c - *pt).abs() >= 0.5
+                || (*prh as i16 - relative_humidity_pct as i16).abs() >= 2
+            });
+            if changed {
+              let cmd = SendCommand {
+                sensor_id,
+                cmd: SensorCommandKind::SetWeather { temperature_c, relative_humidity_pct },
+                arg: 0,
+              };
+              match h_ingest.send_msg(cmd).await {
+                Ok(()) => {
+                  println!("forecast-weather sensor={} temp={:.1}C rh={}% -> downlink",
+                    sensor_id, temperature_c, relative_humidity_pct);
+                  last_weather.insert(sensor_id, (temperature_c, relative_humidity_pct));
+                }
+                Err(e) => println!("forecast weather send failed sensor {}: {}", sensor_id, e),
+              }
+            }
+          }
+
           let want_armed = should_arm(cape_max, cfg.cape_threshold);
           let prev = last.get(&sensor_id).copied().unwrap_or(false);
           if want_armed != prev {
@@ -176,6 +235,30 @@ mod tests {
     assert_eq!(parse_cape_max(body, 6).unwrap(), 800.0);
     assert_eq!(parse_cape_max(body, 1).unwrap(), 0.0);
     assert!(parse_cape_max(r#"{"hourly":{}}"#, 6).is_err());
+  }
+
+  #[test]
+  fn parse_current_weather_body() {
+    let body = r#"{"current":{"time":"2026-10-27T00:00","temperature_2m":21.5,"relative_humidity_2m":65.4},"hourly":{"cape":[0.0]}}"#;
+    let (t, rh) = parse_current_weather(body).unwrap();
+    assert!((t - 21.5).abs() < 1e-4);
+    assert_eq!(rh, 65);
+
+    // No current block => error, but CAPE parsing still works on the same body.
+    let no_current = r#"{"hourly":{"cape":[0.0,800.0]}}"#;
+    assert!(parse_current_weather(no_current).is_err());
+    assert_eq!(parse_cape_max(no_current, 6).unwrap(), 800.0);
+
+    // Values are clamped to what the 4-byte frame can carry.
+    let extreme = r#"{"current":{"temperature_2m":20.0,"relative_humidity_2m":120.0}}"#;
+    assert_eq!(parse_current_weather(extreme).unwrap().1, 100);
+  }
+
+  #[test]
+  fn forecast_url_requests_weather() {
+    let url = forecast_url(37.0, -122.0);
+    assert!(url.contains("hourly=cape"));
+    assert!(url.contains("current=temperature_2m,relative_humidity_2m"));
   }
 
   #[test]
