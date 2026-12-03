@@ -31,9 +31,9 @@ odin_server = { path = "../odin-rs/odin_server" }
 odin_cesium = { path = "../odin-rs/odin_cesium" }
 odin_openmeteo = { path = "../odin-rs/odin_openmeteo" }
 
-# Windows/MSVC workaround: bindgen 0.72 generates i32 enum constants while
-# gdal 0.19 expects the prebuilt u32 bindings. This local gdal-sys keeps the
-# `bindgen` feature as a no-op and always copies the prebuilt GDAL 3.12
-# bindings, so odin-rs itself can stay clean/unmodified.
+# Local gdal-sys: prefers the prebuilt bindings when one matches the installed
+# GDAL version (works around the MSVC bindgen c_int/c_uint mismatch) and falls
+# back to bindgen elsewhere (e.g. Linux/Raspberry Pi with another GDAL version).
+# Lets odin-rs stay unmodified.
 [patch."https://github.com/georust/gdal.git"]
 gdal-sys = { path = "vendor/gdal-sys" }

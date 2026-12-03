@@ -15,14 +15,17 @@ links = "gdal"
 [build-dependencies]
 pkg-config = "0.3"
 semver = "1.0"
+bindgen = "0.72"
 
 
 [features]
 default = []
-# Local Windows workaround: the upstream `gdal` crate enables this feature, but
-# bindgen 0.72 emits `i32` enum constants on MSVC while gdal 0.19 expects the
-# prebuilt `u32` bindings. Keep the feature as a no-op so the prebuilt 3_12
-# bindings are used instead of regenerating them.
+# Local workaround: the upstream `gdal` crate enables this feature, but bindgen
+# 0.72 emits `i32` enum constants on MSVC while gdal 0.19 expects the prebuilt
+# `u32` bindings. Prebuilt bindings are therefore preferred whenever one exists
+# for the installed GDAL version; this feature is a no-op for that choice.
+# bindgen is only run when no prebuilt file matches (e.g. Linux/Pi with a
+# different GDAL version).
 bindgen = []
 # Keep the upstream feature name defined (unused here) to avoid cfg warnings.
 bundled = []

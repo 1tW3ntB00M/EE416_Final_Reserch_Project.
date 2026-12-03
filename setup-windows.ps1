@@ -132,20 +132,6 @@ foreach ($pair in @(@("GDAL_VERSION", $ver), @("GDAL_INCLUDE_DIR", $GdalInclude)
 Remove-ItemProperty -Path HKCU:\Environment -Name GDAL_HOME -ErrorAction SilentlyContinue
 Ok "Session + persistent GDAL env set (GDAL_HOME hijack removed)."
 
-# sync .cargo/config.toml GDAL_VERSION (INCLUDE/LIB stay portable relative paths)
-if (Test-Path $CargoConfig) {
-  $cfg = Get-Content -Raw -LiteralPath $CargoConfig
-  if ($cfg -match 'GDAL_VERSION\s*=') {
-    $cfg = $cfg -replace 'GDAL_VERSION\s*=\s*"[^"]*"', ('GDAL_VERSION = "{0}"' -f $ver)
-  } else {
-    $cfg += "`r`n[env]`r`nGDAL_VERSION = `"$ver`"`r`n"
-  }
-  Set-Content -LiteralPath $CargoConfig -Value $cfg -NoNewline
-  Ok ".cargo/config.toml GDAL_VERSION synced to $ver."
-} else {
-  Warn ".cargo/config.toml not found, skipping sync."
-}
-
 # --- 6. Build sanity ---
 if (-not $SkipBuild) {
   Info "Running cargo check (first build downloads crates + compiles, few minutes)..."

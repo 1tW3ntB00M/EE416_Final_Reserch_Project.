@@ -6,7 +6,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(any())]
 pub fn write_bindings(include_paths: Vec<String>, out_path: &Path) {
     // To generate the bindings manually, use
     // bindgen --constified-enum-module ".*" --ctypes-prefix ::std::ffi --allowlist-function "(CPL|CSL|GDAL|OGR|OSR|OCT|VSI|VRT).*" wrapper.h -- $(pkg-config --cflags-only-I gdal) -fretain-comments-from-system-headers
@@ -101,7 +100,8 @@ fn main() {
             version.major * 1_000_000 + version.minor * 10_000 + version.patch * 100;
         println!("cargo:version_number={gdal_version_number_string}");
 
-        let bindings_path = prebuilt_bindings_path(&version);
+        let bindings_path = prebuilt_bindings_path(&version)
+            .expect("No pre-built bindings for the docs.rs version");
         std::fs::copy(&bindings_path, &out_path).expect("Can't copy bindings to output directory");
         return;
     }
@@ -232,15 +232,18 @@ fn main() {
         println!("cargo:version_number={gdal_version_number_string}");
     }
 
-    // Local Windows workaround: always use the prebuilt bindings, even when the
-    // upstream `gdal` crate requests the (now no-op) `bindgen` feature.
+    // Use shipped prebuilt bindings when one exists for this GDAL version (this
+    // avoids the MSVC bindgen c_int/c_uint mismatch). Otherwise generate them
+    // from the installed headers, as upstream gdal-sys does with `bindgen`.
     {
-
         if let Some(version) = version {
-            let bindings_path = prebuilt_bindings_path(&version);
-
-            std::fs::copy(&bindings_path, &out_path)
-                .expect("Can't copy bindings to output directory");
+            match prebuilt_bindings_path(&version) {
+                Some(bindings_path) => {
+                    std::fs::copy(&bindings_path, &out_path)
+                        .expect("Can't copy bindings to output directory");
+                }
+                None => write_bindings(include_paths, &out_path),
+            }
         } else if let Err(pkg_config_err) = &gdal_pkg_config {
             // Special case output for this common error
             if matches!(pkg_config_err, pkg_config::Error::Command { cause, .. } if cause.kind() == std::io::ErrorKind::NotFound)
@@ -255,7 +258,7 @@ fn main() {
     }
 }
 
-fn prebuilt_bindings_path(version: &Version) -> PathBuf {
+fn prebuilt_bindings_path(version: &Version) -> Option<PathBuf> {
     println!(
         "cargo:rustc-cfg=gdal_sys_{}_{}_{}",
         version.major, version.minor, version.patch
@@ -269,9 +272,7 @@ fn prebuilt_bindings_path(version: &Version) -> PathBuf {
         ("x86_64", "64", true) => "gdal_x86_64-pc-windows-gnu.rs",
         ("x86" | "arm", "32", false) => "gdal_i686-unknown-linux-gnu.rs",
         ("x86", "32", true) => "gdal_i686-pc-windows-gnu.rs",
-        _ => panic!(
-            "No pre-built bindings available for target: {target_arch} ptr_size: {ptr_size} is_windows: {is_windows}",
-        ),
+        _ => return None,
     };
     let bindings_path = PathBuf::from(format!(
         "prebuilt-bindings/{}_{}/{binding_name}",
@@ -279,8 +280,8 @@ fn prebuilt_bindings_path(version: &Version) -> PathBuf {
     ));
 
     if !bindings_path.exists() {
-        panic!("No pre-built bindings available for GDAL version {}.{}. Enable the `bindgen` feature of the `gdal` or `gdal-sys` crate to generate them during build.", version.major, version.minor);
+        return None;
     }
 
-    bindings_path
+    Some(bindings_path)
 }
