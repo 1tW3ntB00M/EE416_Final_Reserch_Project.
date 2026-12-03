@@ -1,61 +1,63 @@
 # Windows setup
 
-Prerequisites (install once): Git, Rust via rustup (MSVC toolchain, 1.85+),
-VS Build Tools "Desktop development with C++", CMake.
+## Before you start
 
-## Layout
+Install once:
 
-The server expects these sibling folders. Only `gsp_server` is a clone of this
-repository; the others are set up next to it.
+- Git
+- Rust via rustup (MSVC toolchain, 1.85 or newer)
+- Visual Studio Build Tools, with the "Desktop development with C++" workload
+- CMake
+
+Get the shared ODIN web assets. They are not in this repository. Copy the
+`assets` folder from the ODIN installation (it contains `odin_server/` and
+`odin_cesium/`) into the parent folder of `gsp_server`, so the layout is:
 
 ```
 ODIN_experimental/
-  gsp_server/   <- this repo
-  odin-rs/      <- git clone https://github.com/ODIN-fire/odin-rs (required by [patch] in Cargo.toml)
-  assets/       <- shared ODIN web assets (odin_server/, odin_cesium/)
-  vcpkg/        <- created by setup-windows.ps1 (GDAL, x64-windows)
+  gsp_server/   <- this repo (git clone)
+  assets/       <- copied from ODIN: odin_server/, odin_cesium/
 ```
 
-`assets/` is the shared web-asset folder from the ODIN installation. It isn't part
-of this repo, so copy it in alongside `gsp_server` before running the links step.
+The setup script fails with a "missing source" message if this step is skipped.
 
 ## Setup
 
-1. Move aside any existing plain folders `gsp_server/configs/odin_server` and
-   `gsp_server/configs/odin_cesium` (and the matching `gsp_server/assets/` ones).
-   The setup creates junctions at those paths and won't overwrite real folders.
-2. From `gsp_server`, run:
+From the `gsp_server` folder, in PowerShell:
 
-   ```powershell
-   .\setup-windows.ps1
-   ```
+```powershell
+.\setup-windows.ps1
+```
 
-   This is idempotent and does, in order: checks prerequisites, clones `odin-rs`
-   if missing, creates the shared-asset junctions (via `setup-links.ps1`), bootstraps
-   vcpkg and installs `gdal:x64-windows` if missing, sets the `GDAL_*` variables for
-   the current session and for future terminals, and runs `cargo check`.
-   Use `-SkipBuild` to skip the check.
-3. Open a new terminal, then run the server:
+The script is safe to re-run. It:
 
-   ```powershell
-   cd gsp_server
-   $env:GSP_HTTP_TOKEN = "<token>"
-   cargo run
-   ```
+1. checks prerequisites,
+2. clones `odin-rs` into the parent folder if it's missing,
+3. creates links to the shared ODIN configs and assets (`setup-links.ps1`),
+4. bootstraps vcpkg and installs GDAL, which can take 20 to 60 minutes the first time,
+5. sets the GDAL environment variables,
+6. runs `cargo check`. Use `.\setup-windows.ps1 -SkipBuild` to skip this.
 
-   `.cargo/config.toml` sets `ODIN_ROOT` to the `gsp_server` folder, so configs and
-   assets are found without `launch.sh`.
+Open a new terminal afterwards.
+
+## Run
+
+```powershell
+cd gsp_server
+cargo run
+```
+
+`.cargo/config.toml` sets `ODIN_ROOT` to the `gsp_server` folder, so configs and
+assets are found without `launch.sh`.
 
 ## Notes
 
-* `GSP_HTTP_TOKEN` must be set before the server starts. There is no default.
-* `setup-windows.ps1` only sets up the environment; it doesn't change `odin-rs`.
-  The `gdal-sys` build uses the local patch in `vendor/`, so no edit to `odin-rs` is needed.
-* Delete the user-level `GDAL_HOME` variable if you have a GISInternals install,
-  since it hijacks linking. The setup script removes it.
-* Each new terminal needs the GDAL DLL folder on `PATH` if the setup didn't persist it:
-  `$env:PATH = "<ODIN>\vcpkg\installed\x64-windows\bin;$env:PATH"`.
-* Don't build the whole `odin-rs` workspace on Windows: `gpshub` uses a Unix-only
+* Don't build the whole `odin-rs` workspace on Windows. It contains a Unix-only
   socket call. Build `gsp_server` instead.
-* Don't set `GDAL_VERSION` to `0.12.0`; that's the Rust crate version. The script sets
-  the real library version (for example `3.12.4`).
+* Don't set `GDAL_VERSION` to `0.12.0`. That's the Rust crate version. The script sets
+  the real GDAL library version (for example `3.12.4`).
+* If you have a GISInternals GDAL install, the setup script removes the `GDAL_HOME`
+  variable, since it breaks linking.
+* If the GDAL DLL isn't found when you run `cargo run` in a new terminal, add it to the
+  path for that session:
+  `$env:PATH = "<parent>\vcpkg\installed\x64-windows\bin;$env:PATH"`.

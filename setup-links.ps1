@@ -15,7 +15,9 @@ $links = @(
 
 foreach ($l in $links) {
     $path = Join-Path $gsp $l.Link
-    if (-not (Test-Path $l.Target)) { throw "missing source: $($l.Target)" }
+    if (-not (Test-Path $l.Target)) {
+        throw "missing source: $($l.Target). Copy the shared ODIN 'assets' folder into $odin (see WINDOWS_SETUP.md) and re-run."
+    }
     if (Test-Path $path) {
         $item = Get-Item $path -Force
         if ($item.LinkType -eq "Junction") { Write-Host "ok      $($l.Link)"; continue }
