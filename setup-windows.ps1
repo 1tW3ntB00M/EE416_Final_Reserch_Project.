@@ -7,13 +7,11 @@
   Idempotent. Safe to re-run. Does, in order:
    1. Checks: git, cargo/rustc, cmake, MSVC Build Tools (via vswhere/registry)
    2. Ensures sibling ../odin-rs clone exists (required by [patch] in Cargo.toml)
-   3. Auto-patches ../odin-rs/Cargo.toml to drop `bindgen` from gdal/gdal-sys
-      (uses prebuilt 3_12 bindings; fresh MSVC bindgen mis-emits c_int vs c_uint)
+   3. Creates the local links to shared ODIN configs/assets (setup-links.ps1)
    4. Ensures sibling ../vcpkg exists + bootstrapped, installs gdal:x64-windows if missing
    5. Detects installed GDAL version from include/gdal_version.h, syncs:
       - current session $env:GDAL_* + PATH (so cargo works NOW, no restart)
       - persistent HKCU via setx (future terminals) + removes hijacking GDAL_HOME
-      - .cargo/config.toml [env] GDAL_VERSION (portable relative INCLUDE/LIB stay as-is)
    6. Optionally builds (cargo check). Use -SkipBuild to skip.
 .EXAMPLE
   .\setup-windows.ps1
@@ -77,21 +75,9 @@ if (-not (Test-Path (Join-Path $OdinRs "Cargo.toml"))) {
   Ok "odin-rs sibling present."
 }
 
-# --- 3. Auto-patch odin-rs bindgen ---
-$RsManifest = Join-Path $OdinRs "Cargo.toml"
-$txt = Get-Content -Raw -LiteralPath $RsManifest
-$orig = $txt
-# gdal with array+bindgen -> array only
-$txt = $txt -replace 'gdal\s*=\s*\{\s*version\s*=\s*"0\.19"\s*,\s*features\s*=\s*\["array"\s*,\s*"bindgen"\s*\]\s*\}', 'gdal = { version = "0.19", features = ["array"] }'
-# gdal-sys with bindgen -> no bindgen features
-$txt = $txt -replace 'gdal-sys\s*=\s*\{\s*version\s*=\s*"0\.12"\s*,\s*features\s*=\s*\["bindgen"\s*\]\s*\}', 'gdal-sys = { version = "0.12" }'
-if ($txt -ne $orig) {
-  Copy-Item -LiteralPath $RsManifest -Destination ($RsManifest + ".bak-bindgen") -Force
-  Set-Content -LiteralPath $RsManifest -Value $txt -NoNewline
-  Ok "Patched odin-rs/Cargo.toml (removed bindgen). Backup: Cargo.toml.bak-bindgen"
-} else {
-  Ok "odin-rs gdal deps already bindgen-free."
-}
+# --- 3. Shared ODIN links ---
+Info "Creating links to shared ODIN configs/assets..."
+& (Join-Path $RepoRoot "setup-links.ps1")
 
 # --- 4. vcpkg + gdal ---
 if (-not (Test-Path $VcpkgExe)) {
@@ -143,7 +129,7 @@ if (-not $SkipBuild) {
     Ok "cargo check done. Run with: cargo run (DLL already on this session PATH)."
   } finally { Pop-Location }
 } else {
-  Info "Skipped build. Next: cd odin-gsp; `$env:PATH=`"$GdalBin;`$env:PATH`"; cargo run"
+  Info "Skipped build. Next: cd gsp_server; `$env:PATH=`"$GdalBin;`$env:PATH`"; cargo run"
 }
 
 Ok "DONE. Every new terminal needs the DLL on PATH once: `$env:PATH=`"$GdalBin;`$env:PATH`" (VSCode terminals get it auto via .vscode/settings.json)."

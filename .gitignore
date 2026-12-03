@@ -1,11 +1,9 @@
 /target
 # Runtime database and other generated data
 /data/
-# Local links to the shared ODIN assets/configs (see ODIN_experimental)
+# Local links to the shared ODIN assets/configs (created by setup-links, see README/WINDOWS_SETUP)
 /cache/
-/configs/odin-gsp/
 /configs/odin_cesium/
 /configs/odin_server/
-/assets/odin-gsp/
 /assets/odin_cesium
 /assets/odin_server

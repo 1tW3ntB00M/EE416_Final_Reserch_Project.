@@ -1,109 +1,61 @@
-# Windows setup — 1 command (idiot-proof)
+# Windows setup
 
-Prereqs (install once): Git, Rust via rustup (MSVC toolchain),
+Prerequisites (install once): Git, Rust via rustup (MSVC toolchain, 1.85+),
 VS Build Tools "Desktop development with C++", CMake.
 
-```powershell
-cd <ODIN>\odin-gsp
-.\setup-windows.ps1
-# or in VSCode: Ctrl+Shift+B -> "1 - Setup Windows"
-cargo run
-```
+## Layout
 
-That script (idempotent, safe to re-run) auto: clones sibling
-`../odin-rs`, strips `bindgen` from its gdal deps (prebuilt 3_12
-bindings), bootstraps `../vcpkg` + `gdal:x64-windows` if missing,
-sets session + persistent `GDAL_VERSION/_INCLUDE_DIR/_LIB_DIR`,
-removes hijacking `GDAL_HOME`, puts the GDAL DLL on PATH, syncs
-`.cargo/config.toml`, and runs `cargo check`.
-
-No terminal restart needed — the script sets the current session too.
-`.cargo/config.toml` uses portable relative paths (`../vcpkg/...`)
-and `.vscode/` auto-prepends the DLL dir + feeds rust-analyzer the
-same env, so fresh clones work in VSCode immediately after the script.
-
-## Manual fallback (if the script is blocked)
-
-## 1. Layout
+The server expects these sibling folders. Only `gsp_server` is a clone of this
+repository; the others are set up next to it.
 
 ```
-<ODIN>/
-  odin-gsp/   <- this repo
-  odin-rs/    <- sibling clone, required by the [patch] in Cargo.toml
-  vcpkg/      <- vcpkg with gdal installed (x64-windows)
+ODIN_experimental/
+  gsp_server/   <- this repo
+  odin-rs/      <- git clone https://github.com/ODIN-fire/odin-rs (required by [patch] in Cargo.toml)
+  assets/       <- shared ODIN web assets (odin_server/, odin_cesium/)
+  vcpkg/        <- created by setup-windows.ps1 (GDAL, x64-windows)
 ```
 
-## 2. odin-rs sibling clone
+`assets/` is the shared web-asset folder from the ODIN installation. It isn't part
+of this repo, so copy it in alongside `gsp_server` before running the links step.
 
-```
-cd <ODIN>
-git clone https://github.com/ODIN-fire/odin-rs
-```
+## Setup
 
-In `<ODIN>/odin-rs/Cargo.toml`, drop the `bindgen` feature so
-`gdal-sys` uses its prebuilt `3_12` bindings instead of regenerating
-them (fresh MSVC bindgen emits `c_int` where `gdal 0.19` expects
-`c_uint` -> 58 type errors):
+1. Move aside any existing plain folders `gsp_server/configs/odin_server` and
+   `gsp_server/configs/odin_cesium` (and the matching `gsp_server/assets/` ones).
+   The setup creates junctions at those paths and won't overwrite real folders.
+2. From `gsp_server`, run:
 
-```toml
-gdal = { version = "0.19", features = ["array"] }
-gdal-sys = { version = "0.12" }
-```
+   ```powershell
+   .\setup-windows.ps1
+   ```
 
-`odin-gsp/Cargo.toml` already contains:
+   This is idempotent and does, in order: checks prerequisites, clones `odin-rs`
+   if missing, creates the shared-asset junctions (via `setup-links.ps1`), bootstraps
+   vcpkg and installs `gdal:x64-windows` if missing, sets the `GDAL_*` variables for
+   the current session and for future terminals, and runs `cargo check`.
+   Use `-SkipBuild` to skip the check.
+3. Open a new terminal, then run the server:
 
-```toml
-[patch."https://github.com/ODIN-fire/odin-rs"]
-odin_actor = { path = "../odin-rs/odin_actor" }
-odin_build = { path = "../odin-rs/odin_build" }
-odin_action = { path = "../odin-rs/odin_action" }
-odin_common = { path = "../odin-rs/odin_common" }
-odin_server = { path = "../odin-rs/odin_server" }
-odin_cesium = { path = "../odin-rs/odin_cesium" }
-odin_openmeteo = { path = "../odin-rs/odin_openmeteo" }
-```
+   ```powershell
+   cd gsp_server
+   $env:GSP_HTTP_TOKEN = "<token>"
+   cargo run
+   ```
 
-## 3. GDAL native lib (vcpkg)
-
-```
-cd <ODIN>/vcpkg
-vcpkg install gdal:x64-windows
-```
-
-Persist env (adjust `<ODIN>`; delete `GDAL_HOME` if you have a
-GISInternals install — it hijacks linking):
-
-```
-setx GDAL_VERSION "3.12.4"
-setx GDAL_INCLUDE_DIR "<ODIN>\vcpkg\installed\x64-windows\include"
-setx GDAL_LIB_DIR "<ODIN>\vcpkg\installed\x64-windows\lib"
-```
-
-Delete user `GDAL_HOME` if present:
-
-```
-Remove-ItemProperty -Path HKCU:\Environment -Name GDAL_HOME -ErrorAction SilentlyContinue
-```
-
-Then **restart the terminal** (`$env:` edits are session-only) and
-ensure the DLL is on PATH for build/run:
-
-```
-$env:PATH="<ODIN>\vcpkg\installed\x64-windows\bin;$env:PATH"
-```
-
-## 4. Build
-
-```
-cd <ODIN>\odin-gsp
-cargo clean -p gdal-sys -p gdal
-cargo build
-```
+   `.cargo/config.toml` sets `ODIN_ROOT` to the `gsp_server` folder, so configs and
+   assets are found without `launch.sh`.
 
 ## Notes
 
-* Do NOT set `GDAL_VERSION=0.12.0` — that is the Rust crate version,
-  not libgdal. Use the real library version (`3.12.4`).
-* Do not build the whole `odin-rs` workspace on Windows: `gpshub`
-  calls `socket2::Socket::set_reuse_port` (Unix-only, `E0599`).
-  Build `odin-gsp` instead.
+* `GSP_HTTP_TOKEN` must be set before the server starts. There is no default.
+* `setup-windows.ps1` only sets up the environment; it doesn't change `odin-rs`.
+  The `gdal-sys` build uses the local patch in `vendor/`, so no edit to `odin-rs` is needed.
+* Delete the user-level `GDAL_HOME` variable if you have a GISInternals install,
+  since it hijacks linking. The setup script removes it.
+* Each new terminal needs the GDAL DLL folder on `PATH` if the setup didn't persist it:
+  `$env:PATH = "<ODIN>\vcpkg\installed\x64-windows\bin;$env:PATH"`.
+* Don't build the whole `odin-rs` workspace on Windows: `gpshub` uses a Unix-only
+  socket call. Build `gsp_server` instead.
+* Don't set `GDAL_VERSION` to `0.12.0`; that's the Rust crate version. The script sets
+  the real library version (for example `3.12.4`).

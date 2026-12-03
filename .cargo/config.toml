@@ -1,6 +1,11 @@
 [build]
 rustflags = ["--cfg", "tokio_unstable"]
 
+# ODIN_ROOT = this gsp_server dir, so configs/ and assets/ are found without launch.sh.
+# relative = true resolves "." against the parent of this .cargo dir. Existing env vars win.
+[env]
+ODIN_ROOT = { value = ".", relative = true }
+
 # GDAL location is not set here, so the same config works on every platform:
 # - Windows: setup-windows.ps1 sets GDAL_VERSION / GDAL_INCLUDE_DIR / GDAL_LIB_DIR.
 # - Linux / Raspberry Pi: system libgdal-dev is found through pkg-config.

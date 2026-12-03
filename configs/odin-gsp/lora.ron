@@ -1,0 +1,20 @@
+LoraConfig(
+    version: "gsp-lora/v1",
+    bridge: Mqtt(
+        broker: "mqtt://127.0.0.1:1883",   // local test on 1884 (1883 taken by system service)
+        uplink_topic: "application/+/device/+/event/up",
+        downlink_topic: "application/1/device/{dev_eui}/command/down",
+    ),
+    sensors: {
+        // key = sensor_id as string (RON maps need string keys)
+        "2": SensorConfig(
+            dev_eui: "2cf7f120701020c4",      // prototype sensor
+            lat: 0.0, lon: 0.0, alt: 0.0,
+            bearing_deg: 0.0,
+            fov_h_deg: 60.0, fov_v_deg: 40.0,
+            image_cols: 640,                 // camera width (px) for pixel->azimuth
+            nominal_range_m: 5000,
+            armed: true, sensitivity: 2,
+        ),
+    },
+)
