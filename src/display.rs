@@ -12,9 +12,32 @@ use crate::protocol::{GspState, LightningEvent};
 /// Bitmap + state-rule version stamped on every shown record.
 pub const METHOD_VERSION: &str = "gsp-lora/v1:state-v1";
 
-/// Speed of sound at sea level / ~20 °C, used to turn the thunder delay into a
-/// line-of-sight range from sensor to strike.
-const SPEED_OF_SOUND_MPS: f64 = 343.0;
+/// Local surface weather used to derive the speed of sound for acoustic
+/// ranging. Defaults (20 °C, 50 % RH) apply until the forecast poll delivers a
+/// `SetWeather` command.
+#[derive(Debug, Clone, Copy)]
+pub struct Atmosphere {
+  pub temperature_c: f64,
+  pub relative_humidity_pct: f64,
+}
+
+impl Default for Atmosphere {
+  fn default() -> Self {
+    Self { temperature_c: 20.0, relative_humidity_pct: 50.0 }
+  }
+}
+
+impl Atmosphere {
+  /// Speed of sound in moist air (m/s). Linear approximation valid over the
+  /// ranges accepted by `SetWeather`:
+  ///   c = 331.3 + 0.606*T + 0.0124*RH   (T in °C, RH in %)
+  /// At the 20 °C / 50 % default this is ~344 m/s.
+  pub fn speed_of_sound_mps(&self) -> f64 {
+    let t = self.temperature_c.clamp(-50.0, 60.0);
+    let rh = self.relative_humidity_pct.clamp(0.0, 100.0);
+    331.3 + 0.606 * t + 0.0124 * rh
+  }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LatLonAlt {
@@ -41,10 +64,14 @@ impl GspDisplayState {
   // Sole constructor — moves strikePos/wedge logic off gsp.js into Rust.
   // Takes classified evt + registry cfg, computes wedge_color + dot (None unless Confirmed+valid dt).
   pub fn from_event(evt: &LightningEvent, cfg: &SensorConfig, method_version: &str) -> Self {
-    // Server-side acoustic geolocation: a valid Confirmed strike gets an exact
-    // range + pixel-derived bearing, replacing the old nominal FoV-center point.
-    let strike = acoustic_strike(evt, cfg);
-    // Downgrade invalid Confirmed to wedge-only (FUN-F5-005) rather than fabricating a dot.
+    // Geolocation is computed once at ingest (`acoustic_strike`) and carried on
+    // the event, so the shown record and the broadcast never disagree.
+    let strike = match (evt.strike_lat, evt.strike_lon) {
+      (Some(lat), Some(lon)) => Some((lat, lon)),
+      _ => None,
+    };
+    // Downgrade a Confirmed event without a resolved position to wedge-only
+    // (FUN-F5-005) rather than fabricating a dot.
     let state = if evt.state == GspState::Confirmed && strike.is_none() {
       GspState::UnlocatedCandidate
     } else {
@@ -56,7 +83,7 @@ impl GspDisplayState {
       GspState::Confirmed => "#FF0000".to_string(),
       GspState::UnlocatedCandidate => "#808080".to_string(),
     };
-    let dot = strike.map(|(lat, lon, _range_m)| LatLonAlt { lat, lon, alt: cfg.alt });
+    let dot = strike.map(|(lat, lon)| LatLonAlt { lat, lon, alt: cfg.alt });
     Self {
       event_id: evt.event_id.clone(),
       sensor_id: evt.sensor_id,
@@ -103,13 +130,14 @@ impl GspDisplayState {
 /// Server-side acoustic geolocation.
 ///
 /// Returns `(lat, lon, range_m)` for a valid Confirmed strike:
-/// - range from the thunder delay `delta_ms` at [`SPEED_OF_SOUND_MPS`], clamped
-///   to `[1, nominal_range_m]` so the dot stays inside the drawn FoV cone,
+/// - range from the thunder delay `delta_ms` at the local speed of sound
+///   ([`Atmosphere::speed_of_sound_mps`]), clamped to `[1, nominal_range_m]` so
+///   the dot stays inside the drawn FoV cone,
 /// - bearing from `pixel_col` across `image_cols` and the horizontal FoV.
 ///
 /// `None` for anything that is not a time-gated Confirmed event (Candidate /
 /// Probable / invalid thunder fields), so callers never fabricate a position.
-pub fn acoustic_strike(evt: &LightningEvent, cfg: &SensorConfig) -> Option<(f64, f64, f64)> {
+pub fn acoustic_strike(evt: &LightningEvent, cfg: &SensorConfig, atm: &Atmosphere) -> Option<(f64, f64, f64)> {
   if evt.state != GspState::Confirmed {
     return None;
   }
@@ -118,7 +146,7 @@ pub fn acoustic_strike(evt: &LightningEvent, cfg: &SensorConfig) -> Option<(f64,
     return None;
   }
   let max_range = (cfg.nominal_range_m as f64).max(1.0);
-  let range_m = (delta_ms as f64 / 1000.0 * SPEED_OF_SOUND_MPS).clamp(1.0, max_range);
+  let range_m = (delta_ms as f64 / 1000.0 * atm.speed_of_sound_mps()).clamp(1.0, max_range);
   let cols = cfg.image_cols.max(1) as f64;
   let pix = (evt.pixel_col as f64).clamp(0.0, cols); // mirrors gsp.js strikePos
   let fov = cfg.fov_h_deg as f64;
@@ -176,10 +204,39 @@ mod tests {
     }
   }
 
+  // Mirrors ingest::store: geolocate once and carry the result on the event.
+  fn with_strike(mut evt: LightningEvent, cfg: &SensorConfig, atm: &Atmosphere) -> LightningEvent {
+    if let Some((lat, lon, range_m)) = acoustic_strike(&evt, cfg, atm) {
+      evt.strike_lat = Some(lat);
+      evt.strike_lon = Some(lon);
+      evt.strike_range_m = Some(range_m);
+    }
+    evt
+  }
+
+  #[test]
+  fn atmosphere_speed_of_sound() {
+    // 20 C / 50 % RH => 331.3 + 0.606*20 + 0.0124*50 = 344.04 m/s
+    assert!((Atmosphere::default().speed_of_sound_mps() - 344.04).abs() < 0.01);
+  }
+
+  #[test]
+  fn atmosphere_scales_range() {
+    let cfg = test_cfg();
+    let evt = test_evt(GspState::Confirmed); // 12 s
+    let cold = Atmosphere { temperature_c: -10.0, relative_humidity_pct: 50.0 };
+    let hot = Atmosphere { temperature_c: 30.0, relative_humidity_pct: 50.0 };
+    let (_, _, r_cold) = acoustic_strike(&evt, &cfg, &cold).unwrap();
+    let (_, _, r_hot) = acoustic_strike(&evt, &cfg, &hot).unwrap();
+    assert!(r_cold < r_hot);
+    assert!((r_hot - 12.0 * hot.speed_of_sound_mps()).abs() < 1e-6);
+  }
+
   #[test]
   fn confirmed_valid_gets_dot() {
     let cfg = test_cfg();
-    let evt = test_evt(GspState::Confirmed);
+    let atm = Atmosphere::default();
+    let evt = with_strike(test_evt(GspState::Confirmed), &cfg, &atm);
     let st = GspDisplayState::from_event(&evt, &cfg, METHOD_VERSION);
     assert_eq!(st.state, GspState::Confirmed);
     assert_eq!(st.wedge_color, "#FF0000");
@@ -187,10 +244,10 @@ mod tests {
     st.validate().unwrap();
     assert!(st.is_located());
 
-    // The dot is the acoustic strike, not the old nominal range point:
-    // 12 s * 343 m/s = 4116 m at FoV-center (pixel 320 of 640 => bearing 270).
-    let (lat, lon, range_m) = acoustic_strike(&evt, &cfg).unwrap();
-    assert!((range_m - 4116.0).abs() < 0.5);
+    // The dot is the acoustic strike at the local speed of sound:
+    // 12 s * 344.04 m/s = 4128.5 m at FoV-center (pixel 320 of 640 => bearing 270).
+    let (lat, lon, range_m) = acoustic_strike(&evt, &cfg, &atm).unwrap();
+    assert!((range_m - 12.0 * atm.speed_of_sound_mps()).abs() < 1e-6);
     let dot = st.dot.as_ref().unwrap();
     assert!((dot.lat - lat).abs() < 1e-9);
     assert!((dot.lon - lon).abs() < 1e-9);
@@ -199,22 +256,23 @@ mod tests {
   #[test]
   fn acoustic_strike_uses_pixel_azimuth() {
     let cfg = test_cfg();
+    let atm = Atmosphere::default();
     let mut evt = test_evt(GspState::Confirmed); // delta 12 s, pixel 320
-    let range_m = 12.0 * SPEED_OF_SOUND_MPS;
+    let range_m = 12.0 * atm.speed_of_sound_mps();
 
     // FoV center => configured bearing.
-    let (lat, lon, _) = acoustic_strike(&evt, &cfg).unwrap();
+    let (lat, lon, _) = acoustic_strike(&evt, &cfg, &atm).unwrap();
     let (clat, clon) = dest_point(cfg.lat, cfg.lon, cfg.bearing_deg as f64, range_m);
     assert!((lat - clat).abs() < 1e-9 && (lon - clon).abs() < 1e-9);
 
     // Left / right image edges => bearing - FoV/2 and + FoV/2.
     evt.pixel_col = 0;
-    let (llat, llon, _) = acoustic_strike(&evt, &cfg).unwrap();
+    let (llat, llon, _) = acoustic_strike(&evt, &cfg, &atm).unwrap();
     let (ellat, ellon) = dest_point(cfg.lat, cfg.lon, cfg.bearing_deg as f64 - cfg.fov_h_deg as f64 / 2.0, range_m);
     assert!((llat - ellat).abs() < 1e-9 && (llon - ellon).abs() < 1e-9);
 
     evt.pixel_col = cfg.image_cols;
-    let (rlat, rlon, _) = acoustic_strike(&evt, &cfg).unwrap();
+    let (rlat, rlon, _) = acoustic_strike(&evt, &cfg, &atm).unwrap();
     let (erlat, erlon) = dest_point(cfg.lat, cfg.lon, cfg.bearing_deg as f64 + cfg.fov_h_deg as f64 / 2.0, range_m);
     assert!((rlat - erlat).abs() < 1e-9 && (rlon - erlon).abs() < 1e-9);
   }
@@ -222,14 +280,15 @@ mod tests {
   #[test]
   fn acoustic_strike_clamps_range_and_requires_confirmed() {
     let cfg = test_cfg();
+    let atm = Atmosphere::default();
     let mut far = test_evt(GspState::Confirmed);
     far.delta_ms = Some(60_000); // ~20.6 km > nominal 5 km => clamp
-    let (_, _, range_m) = acoustic_strike(&far, &cfg).unwrap();
+    let (_, _, range_m) = acoustic_strike(&far, &cfg, &atm).unwrap();
     assert_eq!(range_m, cfg.nominal_range_m as f64);
 
     // Not Confirmed => never located, regardless of valid thunder fields.
-    assert!(acoustic_strike(&test_evt(GspState::Candidate), &cfg).is_none());
-    assert!(acoustic_strike(&test_evt(GspState::Probable), &cfg).is_none());
+    assert!(acoustic_strike(&test_evt(GspState::Candidate), &cfg, &atm).is_none());
+    assert!(acoustic_strike(&test_evt(GspState::Probable), &cfg, &atm).is_none());
   }
 
   #[test]
@@ -258,7 +317,9 @@ mod tests {
     let mut st = GspDisplayState::from_event(&test_evt(GspState::Candidate), &test_cfg(), METHOD_VERSION);
     st.dot = Some(LatLonAlt { lat: 0.0, lon: 0.0, alt: 0.0 });
     assert!(st.validate().is_err()); // non-Confirmed must not carry a dot
-    let mut st2 = GspDisplayState::from_event(&test_evt(GspState::Confirmed), &test_cfg(), METHOD_VERSION);
+    let cfg = test_cfg();
+    let confirmed = with_strike(test_evt(GspState::Confirmed), &cfg, &Atmosphere::default());
+    let mut st2 = GspDisplayState::from_event(&confirmed, &cfg, METHOD_VERSION);
     st2.dot = None;
     assert!(st2.validate().is_err()); // Confirmed requires a dot
   }

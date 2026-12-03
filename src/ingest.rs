@@ -8,8 +8,8 @@ use odin_actor::prelude::*;
 use odin_server::prelude::*;
 use crate::gsp_service::GspService;
 use crate::config::LoraConfig;
-use crate::protocol::{LightningEvent, SensorStatus, decode_lora, decode_status};
-use crate::display::{GspDisplayState, METHOD_VERSION, acoustic_strike};
+use crate::protocol::{LightningEvent, SensorCommandKind, SensorStatus, decode_lora, decode_status};
+use crate::display::{Atmosphere, GspDisplayState, METHOD_VERSION, acoustic_strike};
 
 // --- 1. messages this actor can receive: one struct per mailbox "slot" ---
 // Raw bytes as they arrive from the LoRa gateway (transport TBD - for now
@@ -57,6 +57,7 @@ pub struct IngestActor {
     pool: sqlx::SqlitePool,
     lora: LoraConfig, // field registry + bridge settings from lora.ron
     tx_to_bridge: MpscSender<(String, Vec<u8>)>, // downlink TX lane into the gateway bridge (dev_eui, encoded bytes)
+    atmos: std::collections::HashMap<u16, Atmosphere>, // sensor_id -> latest SetWeather; default 20 C / 50 % until received
 }
 
 impl IngestActor {
@@ -70,7 +71,8 @@ impl IngestActor {
             println!("ingest WARNING: lora.ron version '{}' != 'gsp-lora/v1', bit map may mismatch", lora.version);
         }
         Self { hserver, events_seen: 0, quarantined: 0, last_event: None,
-               sensors: std::collections::HashMap::new(), status_seen: 0, pool, lora, tx_to_bridge}
+               sensors: std::collections::HashMap::new(), status_seen: 0, pool, lora, tx_to_bridge,
+               atmos: std::collections::HashMap::new()}
     }
 
     async fn store (&mut self, mut evt: LightningEvent) -> anyhow::Result<()> {
@@ -78,10 +80,12 @@ impl IngestActor {
         // for the versioned display record below.
         let cfg = self.lora.sensors.get(&evt.sensor_id.to_string()).cloned();
 
-        // Server-side geolocation: acoustic range (delta_ms) + pixel azimuth.
-        // Fill strike_* before broadcast/persist so browser and DB never disagree.
+        // Server-side geolocation: acoustic range (delta_ms) at the sensor's
+        // current speed of sound + pixel azimuth. Fill strike_* before
+        // broadcast/persist so browser and DB never disagree.
+        let atm = self.atmos.get(&evt.sensor_id).copied().unwrap_or_default();
         if let Some(cfg) = cfg.as_ref() {
-            if let Some((lat, lon, range_m)) = acoustic_strike(&evt, cfg) {
+            if let Some((lat, lon, range_m)) = acoustic_strike(&evt, cfg, &atm) {
                 evt.strike_lat = Some(lat);
                 evt.strike_lon = Some(lon);
                 evt.strike_range_m = Some(range_m);
@@ -235,6 +239,15 @@ impl_actor! { match msg for Actor<IngestActor, IngestMsg> as
         // NOTE: SendCommand is a named-field struct, so fields live on `msg` directly.
         match msg.encode() {
             Ok(bytes) => {
+                // SetWeather also updates the server's own speed-of-sound model,
+                // so the next strike is ranged with the same conditions the
+                // sensor was told about.
+                if let SensorCommandKind::SetWeather { temperature_c, relative_humidity_pct } = msg.cmd {
+                    self.atmos.insert(msg.sensor_id, Atmosphere {
+                        temperature_c: temperature_c as f64,
+                        relative_humidity_pct: relative_humidity_pct as f64,
+                    });
+                }
                 match self.lora.deveui_of(msg.sensor_id) {
                     Some(dev_eui) => {
                         info!("command queued sensor={} {:?} dev_eui={} ({} bytes)",
