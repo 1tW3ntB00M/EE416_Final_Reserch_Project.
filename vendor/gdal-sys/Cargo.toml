@@ -1,0 +1,28 @@
+[package]
+name = "gdal-sys"
+description = "Low level GDAL bindings for Rust"
+license = "MIT"
+version = "0.12.0"
+repository = "https://github.com/georust/gdal"
+authors = ["Johannes Drönner <droenner@informatik.uni-marburg.de>"]
+categories = ["science::geo", "api-bindings"]
+edition = "2021"
+rust-version = "1.77"
+links = "gdal"
+
+[dependencies]
+
+[build-dependencies]
+pkg-config = "0.3"
+semver = "1.0"
+
+
+[features]
+default = []
+# Local Windows workaround: the upstream `gdal` crate enables this feature, but
+# bindgen 0.72 emits `i32` enum constants on MSVC while gdal 0.19 expects the
+# prebuilt `u32` bindings. Keep the feature as a no-op so the prebuilt 3_12
+# bindings are used instead of regenerating them.
+bindgen = []
+# Keep the upstream feature name defined (unused here) to avoid cfg warnings.
+bundled = []

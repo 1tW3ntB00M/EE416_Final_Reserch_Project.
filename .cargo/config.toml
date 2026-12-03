@@ -5,6 +5,9 @@ rustflags = ["--cfg", "tokio_unstable"]
 # (relative = true means relative to parent of .cargo/, i.e. odin-gsp/).
 # setup-windows.ps1 keeps GDAL_VERSION in sync with the installed vcpkg GDAL.
 [env]
-GDAL_VERSION = "3.12.4"
-GDAL_INCLUDE_DIR = { value = "../vcpkg/installed/x64-windows/include", relative = true }
-GDAL_LIB_DIR = { value = "../vcpkg/installed/x64-windows/lib", relative = true }
+# `force = true` makes these authoritative: a stale shell/user GDAL_INCLUDE_DIR
+# or GDAL_LIB_DIR (e.g. after moving the checkout) otherwise silently wins over
+# the portable relative paths below.
+GDAL_VERSION = { value = "3.12.4", force = true }
+GDAL_INCLUDE_DIR = { value = "../vcpkg/installed/x64-windows/include", relative = true, force = true }
+GDAL_LIB_DIR = { value = "../vcpkg/installed/x64-windows/lib", relative = true, force = true }

@@ -12,6 +12,7 @@ LoraConfig(
             lat: 37.7749, lon: -122.4194, alt: 120.0,  // surveyed install position
             bearing_deg: 270.0,              // camera facing west
             fov_h_deg: 60.0, fov_v_deg: 40.0,
+            image_cols: 640,                 // camera width (px) for pixel->azimuth
             nominal_range_m: 5000,           // CONFIRMED-dot distance + cone length
             armed: true, sensitivity: 2,
         ),
@@ -20,6 +21,7 @@ LoraConfig(
             lat: 0.0, lon: 0.0, alt: 0.0,
             bearing_deg: 0.0,
             fov_h_deg: 60.0, fov_v_deg: 40.0,
+            image_cols: 640,                 // camera width (px) for pixel->azimuth
             nominal_range_m: 5000,
             armed: true, sensitivity: 2,
         ),
@@ -28,6 +30,7 @@ LoraConfig(
             lat: 60.7749, lon: -140.4194, alt: 160.0,
             bearing_deg: 270.0,
             fov_h_deg: 60.0, fov_v_deg: 40.0,
+            image_cols: 640,                 // camera width (px) for pixel->azimuth
             nominal_range_m: 5000,           // CONFIRMED-dot distance + cone length
             armed: true, sensitivity: 2,
         ),
@@ -36,6 +39,7 @@ LoraConfig(
             lat: 37.5699, lon: -122.3131, alt: 50.0,
             bearing_deg: 0.0,
             fov_h_deg: 60.0, fov_v_deg: 40.0,
+            image_cols: 640,                 // camera width (px) for pixel->azimuth
             nominal_range_m: 5000,
             armed: true, sensitivity: 2,
         ),

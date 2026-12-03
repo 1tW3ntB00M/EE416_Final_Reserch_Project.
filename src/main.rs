@@ -17,10 +17,11 @@ define_load_asset! {}
 
 run_actor_system!(actor_system => {
     let lora: config::LoraConfig = crate::load_config("lora.ron")?;
+    let forecast_cfg: forecast::ForecastConfig = crate::load_config("forecast.ron")?;
     std::fs::create_dir_all("data")?;
     let pool = store::init_db("sqlite://data/gsp.db?mode=rwc").await?;
 
-    let pre_server = PreActorHandle::new(&actor_system, "server", 64);
+    let pre_server = PreActorHandle::new(&actor_system, "server");
     let hserver = pre_server.to_actor_handle();
     let svc_list = SpaServiceList::new();
     let pool_svc = pool.clone();
@@ -41,7 +42,6 @@ run_actor_system!(actor_system => {
     tokio::spawn(bridge::run_mqtt(h_ingest, lora.clone(), rx_bridge));
 
     // Forecast-driven arming (FUN-F4-002/003, IF-003): open-meteo CAPE -> Arm/Disarm.
-    let forecast_cfg: forecast::ForecastConfig = crate::load_config("forecast.ron")?;
     tokio::spawn(forecast::run_forecast(h_forecast, lora, forecast_cfg));
     Ok(())
 });

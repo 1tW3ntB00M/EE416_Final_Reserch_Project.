@@ -31,6 +31,15 @@ pub struct LightningEvent {
     pub fov_h_deg: f32,
     pub fov_v_deg: f32,
     pub nominal_range_m: u32,
+    // Server-computed acoustic geolocation: range from `delta_ms` (speed of
+    // sound), bearing from `pixel_col` + `image_cols`. Populated by ingest
+    // before broadcast/persist; `None` unless this is a valid Confirmed strike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike_lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike_lon: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike_range_m: Option<f64>,
 }
 
 // --- Status lane (Flash=0) ---
@@ -250,6 +259,9 @@ pub fn decode_lora(bytes: &[u8], sensor_id: u16, t_v: i64, cfg: &SensorConfig) -
         fov_h_deg: cfg.fov_h_deg,
         fov_v_deg: cfg.fov_v_deg,
         nominal_range_m: cfg.nominal_range_m,
+        strike_lat: None,
+        strike_lon: None,
+        strike_range_m: None,
     };
     evt.state = evt.classify();
     Ok(evt)
@@ -270,6 +282,7 @@ mod tests {
             dev_eui: "TEST".to_string(),
             lat: 37.0, lon: -122.0, alt: 10.0,
             bearing_deg: 270.0, fov_h_deg: 60.0, fov_v_deg: 40.0,
+            image_cols: 640,
             nominal_range_m: 5000, armed: true, sensitivity: 1,
         }
     }
@@ -298,6 +311,8 @@ mod tests {
         assert_eq!(e.t_a, Some(1759090012));
         e.validate().unwrap();
         assert_eq!(e.state, GspState::Confirmed);
+        // Geolocation is filled server-side at ingest, not in the wire decoder.
+        assert!(e.strike_lat.is_none() && e.strike_lon.is_none() && e.strike_range_m.is_none());
     }
 
     #[test]

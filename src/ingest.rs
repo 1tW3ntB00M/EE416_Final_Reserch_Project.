@@ -9,7 +9,7 @@ use odin_server::prelude::*;
 use crate::gsp_service::GspService;
 use crate::config::LoraConfig;
 use crate::protocol::{LightningEvent, SensorStatus, decode_lora, decode_status};
-use crate::display::{GspDisplayState, METHOD_VERSION};
+use crate::display::{GspDisplayState, METHOD_VERSION, acoustic_strike};
 
 // --- 1. messages this actor can receive: one struct per mailbox "slot" ---
 // Raw bytes as they arrive from the LoRa gateway (transport TBD - for now
@@ -73,7 +73,21 @@ impl IngestActor {
                sensors: std::collections::HashMap::new(), status_seen: 0, pool, lora, tx_to_bridge}
     }
 
-    async fn store (&mut self, evt: LightningEvent) -> anyhow::Result<()> {
+    async fn store (&mut self, mut evt: LightningEvent) -> anyhow::Result<()> {
+        // Resolve registry geometry once: used for server-side geolocation and
+        // for the versioned display record below.
+        let cfg = self.lora.sensors.get(&evt.sensor_id.to_string()).cloned();
+
+        // Server-side geolocation: acoustic range (delta_ms) + pixel azimuth.
+        // Fill strike_* before broadcast/persist so browser and DB never disagree.
+        if let Some(cfg) = cfg.as_ref() {
+            if let Some((lat, lon, range_m)) = acoustic_strike(&evt, cfg) {
+                evt.strike_lat = Some(lat);
+                evt.strike_lon = Some(lon);
+                evt.strike_range_m = Some(range_m);
+            }
+        }
+
         // TODO: replace with DB / forward to GSP estimator + odin_server BroadcastWsMsg
         // NOTE: println! (not info!) — the tracing subscriber stays silent in this
         // setup (see ODIN_TRACE thread), but stdout demonstrably reaches the terminal.
@@ -98,7 +112,7 @@ impl IngestActor {
         // Versioned shown record (DAT-003/IF-004): built once here, persisted
         // alongside the event. Broadcast still carries the event until gsp.js
         // is switched to verbatim state rendering.
-        match self.lora.sensors.get(&evt.sensor_id.to_string()).cloned() {
+        match cfg {
             Some(cfg) => {
                 let st = GspDisplayState::from_event(&evt, &cfg, METHOD_VERSION);
                 match st.validate() {
@@ -114,8 +128,11 @@ impl IngestActor {
         }
 
         let dt = evt.delta_ms.map(|d| format!("{}ms", d)).unwrap_or_else(|| "-".to_string());
-        println!("ingest store sensor={} dt={} pix={} conf={} flags={:#05b} state={:?}",
-            evt.sensor_id, dt, evt.pixel_col, evt.confidence, evt.flags, evt.state);
+        let strike = evt.strike_range_m
+            .map(|r| format!("{}m", r.round() as u32))
+            .unwrap_or_else(|| "-".to_string());
+        println!("ingest store sensor={} dt={} pix={} conf={} flags={:#05b} state={:?} range={}",
+            evt.sensor_id, dt, evt.pixel_col, evt.confidence, evt.flags, evt.state, strike);
 
         self.last_event = Some(evt);
         self.events_seen += 1;

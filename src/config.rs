@@ -10,6 +10,10 @@ pub enum BridgeConfig {
     Serial { port: String, baud: u32 },
 }
 
+fn default_image_cols() -> u16 {
+    640
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SensorConfig {
     pub dev_eui: String,
@@ -19,6 +23,10 @@ pub struct SensorConfig {
     pub bearing_deg: f32,
     pub fov_h_deg: f32,
     pub fov_v_deg: f32,
+    /// Horizontal image width in pixels; combined with `pixel_col` to derive
+    /// the strike azimuth. Defaults to the client's `sensorCols` (640).
+    #[serde(default = "default_image_cols")]
+    pub image_cols: u16,
     pub nominal_range_m: u32,
     pub armed: bool,
     pub sensitivity: u8,
